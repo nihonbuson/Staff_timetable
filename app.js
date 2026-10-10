@@ -1,9 +1,9 @@
 /* ============================================================
    香盤表メーカー (Staff Timetable)
    カンファレンス運営スタッフの香盤表を作成する静的Webアプリ。
-   - 5タブ構成: メンバー / 役割 / タイムテーブル / 担当 / 表示
+   - 6タブ構成: メンバー / 役割 / タイムテーブル / 担当 / 準備物 / 表示
    - データは localStorage に自動保存
-   - CSV / JSON エクスポート、JSON インポート、印刷に対応
+   - Excel / CSV / JSON エクスポート、JSON インポート、印刷に対応
    ============================================================ */
 
 (() => {
@@ -689,6 +689,9 @@
         th.textContent = m.name || "(無名)";
         hr.appendChild(th);
       });
+      const noteTh = document.createElement("th");
+      noteTh.textContent = "備考";
+      hr.appendChild(noteTh);
       thead.appendChild(hr);
       table.appendChild(thead);
 
@@ -708,6 +711,10 @@
           renderCellContent(td, getAssignment(s.id, m.id));
           tr.appendChild(td);
         });
+        const noteTd = document.createElement("td");
+        noteTd.className = "time-col";
+        prepCellContent(noteTd, getNotes(s.id));
+        tr.appendChild(noteTd);
         tbody.appendChild(tr);
       });
       table.appendChild(tbody);
@@ -730,17 +737,18 @@
 
   function exportCsv() {
     const rows = [];
-    rows.push(["日", "開始", "終了", "セッション", "準備物", ...state.members.map((m) => m.name || "(無名)")]);
+    rows.push(["日", "開始", "終了", "セッション", "準備物", ...state.members.map((m) => m.name || "(無名)"), "備考"]);
     [1, 2].forEach((day) => {
       sortedSessions().filter((s) => s.day === day).forEach((s) => {
         const row = [`Day${day}`, s.start || "", s.end || "", s.title || "", prepToText(getPrep(s.id))];
         state.members.forEach((m) => row.push(segmentsToText(getAssignment(s.id, m.id))));
+        row.push(prepToText(getNotes(s.id)));
         rows.push(row);
       });
     });
     const csv = rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
     // Excel での文字化け防止に UTF-8 BOM を付与
-    download("﻿" + csv, csvFileName("csv"), "text/csv;charset=utf-8");
+    download("﻿" + csv, exportFileName("csv"), "text/csv;charset=utf-8");
   }
 
   function csvCell(v) {
@@ -749,7 +757,7 @@
   }
 
   function exportJson() {
-    download(JSON.stringify(state, null, 2), csvFileName("json"), "application/json");
+    download(JSON.stringify(state, null, 2), exportFileName("json"), "application/json");
   }
 
   function importJson(file) {
@@ -1036,7 +1044,7 @@ ${roleXfs}
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = csvFileName("xlsx");
+    a.download = exportFileName("xlsx");
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -1127,7 +1135,7 @@ ${roleXfs}
     return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
   }
 
-  function csvFileName(ext) {
+  function exportFileName(ext) {
     const base = (state.meta.title || "kouban").replace(/[\\/:*?"<>|]/g, "_");
     return `${base}_香盤表.${ext}`;
   }
