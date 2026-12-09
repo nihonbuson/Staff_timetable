@@ -266,7 +266,29 @@
   // ============================================================
   // ③ タイムテーブル設定
   // ============================================================
+  // 各日の最後以外のセッションは、終了時刻＝次のセッションの開始時刻に揃える。
+  // 最後のセッションは終了時刻が空・開始以前なら開始＋30分を補う。
+  function syncSessionEnds() {
+    let changed = false;
+    const days = [...new Set(state.sessions.map((s) => s.day))];
+    days.forEach((day) => {
+      const ds = sortedSessions().filter((s) => s.day === day);
+      ds.forEach((s, i) => {
+        const next = ds[i + 1];
+        if (next) {
+          const end = next.start || "";
+          if (s.end !== end) { s.end = end; changed = true; }
+        } else {
+          const a = toMin(s.start), b = toMin(s.end);
+          if (a != null && (b == null || b <= a)) { s.end = minToTime(a + INSERT_DURATION); changed = true; }
+        }
+      });
+    });
+    if (changed) save();
+  }
+
   function renderSessions() {
+    syncSessionEnds();
     el("confTitle").value = state.meta.title || "";
     el("day1Date").value = state.meta.day1Date || "";
     el("day2Date").value = state.meta.day2Date || "";
@@ -285,9 +307,58 @@
         p.textContent = "セッション未登録";
         group.appendChild(p);
       }
-      daySessions.forEach((s) => group.appendChild(sessionRow(s)));
+      // 先頭・各セッションの間・末尾に「ここに追加」ボタンを置く
+      group.appendChild(insertSlot(day, null, daySessions[0] || null));
+      daySessions.forEach((s, i) => {
+        group.appendChild(sessionRow(s, i === daySessions.length - 1));
+        group.appendChild(insertSlot(day, s, daySessions[i + 1] || null));
+      });
       wrap.appendChild(group);
     });
+  }
+
+  // "HH:MM" 形式に整形（0:00〜23:59 に収める）
+  function minToTime(m) {
+    const v = Math.max(0, Math.min(23 * 60 + 59, m));
+    return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`;
+  }
+
+  const INSERT_DURATION = 30; // 挿入するセッションの長さ（分）
+
+  // prev と next の間に挿入するセッションの初期開始時刻（分）を決める。
+  // 前のセッションの終了時刻から開始。先頭への挿入なら次のセッションの元の開始時刻から。
+  function defaultSlotStart(prev, next) {
+    const prevEnd = prev ? (toMin(prev.end) ?? (toMin(prev.start) != null ? toMin(prev.start) + 60 : null)) : null;
+    if (prevEnd != null) return prevEnd;
+    const nextStart = next ? toMin(next.start) : null;
+    if (nextStart != null) return nextStart;
+    return 9 * 60;
+  }
+
+  function insertSlot(day, prev, next) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "session-insert";
+    btn.textContent = prev || next ? "＋ ここに追加" : "＋ セッション追加";
+    btn.addEventListener("click", () => {
+      const startMin = defaultSlotStart(prev, next);
+      const s = {
+        id: uid("s"), day, title: "",
+        start: minToTime(startMin), end: minToTime(startMin + INSERT_DURATION),
+      };
+      // 次のセッションの開始時刻を30分遅らせる
+      const nextStart = next ? toMin(next.start) : null;
+      if (nextStart != null) next.start = minToTime(nextStart + INSERT_DURATION);
+      // 開始時刻が同じ場合でも表示位置がずれないよう、next の直前に挿入する（ソートは安定）
+      const idx = next ? state.sessions.indexOf(next) : -1;
+      if (idx >= 0) state.sessions.splice(idx, 0, s);
+      else state.sessions.push(s);
+      save();
+      renderSessions();
+      const row = [...el("sessionList").querySelectorAll(".session-item")].find((r) => r._sid === s.id);
+      row?.querySelector(".s-title").focus();
+    });
+    return btn;
   }
 
   // 開始時刻の入力確定後、表示上の並び順が実際に変わるときだけ再描画する。
@@ -299,7 +370,19 @@
     if (domOrder !== sortedOrder) renderSessions();
   }
 
-  function sessionRow(s) {
+  // 開始時刻の入力中に、画面上で直前にあるセッションの終了時刻を追従させる。
+  // （並び順は blur 時に確定するため、ここでは DOM 上の直前の行を対象にする）
+  function syncPrevRowEnd(row, start) {
+    let p = row.previousElementSibling;
+    while (p && !p.classList.contains("session-item")) p = p.previousElementSibling;
+    if (!p) return;
+    const prev = state.sessions.find((x) => x.id === p._sid);
+    if (!prev) return;
+    prev.end = start;
+    p.querySelector(".s-end").value = start;
+  }
+
+  function sessionRow(s, isLast) {
     const row = document.createElement("div");
     row.className = "session-item";
     row._sid = s.id;
@@ -321,9 +404,20 @@
     // 開始時刻: 入力中は値の保存のみ（並べ替えしない＝フォーカスを保持）。
     // 入力確定(blur)時に、並び順が変わる場合だけ再描画する。
     const startInput = row.querySelector(".s-start");
-    startInput.addEventListener("input", () => { s.start = startInput.value; save(); });
+    startInput.addEventListener("input", () => {
+      s.start = startInput.value;
+      syncPrevRowEnd(row, s.start);
+      save();
+    });
     startInput.addEventListener("blur", resortSessionsIfNeeded);
-    row.querySelector(".s-end").addEventListener("change", (e) => { s.end = e.target.value; save(); });
+    // 終了時刻: その日の最後のセッションのみ編集可。それ以外は次のセッションの開始時刻に連動。
+    const endInput = row.querySelector(".s-end");
+    if (isLast) {
+      endInput.addEventListener("change", (e) => { s.end = e.target.value; save(); });
+    } else {
+      endInput.disabled = true;
+      endInput.title = "次のセッションの開始時刻と連動します";
+    }
     row.querySelector('[data-act="del"]').addEventListener("click", () => {
       if (!confirm("このセッションを削除しますか？担当・準備物・備考データも削除されます。")) return;
       state.sessions = state.sessions.filter((x) => x.id !== s.id);
@@ -1260,11 +1354,6 @@ ${roleXfs}
     el("confTitle").addEventListener("input", (e) => { state.meta.title = e.target.value; save(); });
     el("day1Date").addEventListener("change", (e) => { state.meta.day1Date = e.target.value; save(); renderSessions(); });
     el("day2Date").addEventListener("change", (e) => { state.meta.day2Date = e.target.value; save(); renderSessions(); });
-    el("addSession").addEventListener("click", () => {
-      state.sessions.push({ id: uid("s"), day: 1, title: "", start: "09:00", end: "10:00" });
-      save();
-      renderSessions();
-    });
 
     // イベントJSON取り込み
     el("importEvent").addEventListener("click", () => el("importEventFile").click());

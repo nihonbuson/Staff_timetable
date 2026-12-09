@@ -146,7 +146,16 @@ body {
   padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px;
 }
 .session-item .s-title { flex: 1; min-width: 160px; }
+.session-item input:disabled { background: #f1f5f9; color: var(--muted); cursor: not-allowed; }
 .session-item .s-sep { color: var(--muted); }
+.session-insert {
+  display: block; width: 100%; margin: 4px 0; padding: 3px 0;
+  background: transparent; border: 1px dashed transparent; border-radius: 6px;
+  color: var(--muted); font-size: 12px; cursor: pointer; opacity: 0.45;
+}
+.session-insert:hover, .session-insert:focus-visible {
+  opacity: 1; border-color: var(--primary); color: var(--primary); background: #f8fafc;
+}
 .session-item label.mini { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
 
 /* ---------- Tables (assign & display) ---------- */
