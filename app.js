@@ -30,6 +30,8 @@
       roles: [],
       sessions: [],
       // assignments[sessionId][memberId] = [ { roleId, start, end } ]
+      //   start/end が空 = セッションの時間帯全体を担当（デフォルト）
+      //   時間帯を分ける場合のみ start/end を設定する
       assignments: {},
       // prep[sessionId] = [ { name, time } ]  （準備物：名前＋単一時刻）
       prep: {},
@@ -88,6 +90,16 @@
 
   function fmtTime(t) { return t || ""; }
   function timeRange(s, e) { return `${fmtTime(s)}–${fmtTime(e)}`; }
+
+  // 担当の実際の時間帯。start/end が空ならセッションの時刻で補う（＝セッション全体を担当）。
+  function segRange(session, seg) {
+    return { start: seg.start || session.start || "", end: seg.end || session.end || "" };
+  }
+  // 担当がセッション全体をカバーしているか（時間帯を表示する必要がないか）
+  function coversWholeSession(session, seg) {
+    const r = segRange(session, seg);
+    return r.start === (session.start || "") && r.end === (session.end || "");
+  }
 
   function getPrep(sessionId) { return state.prep?.[sessionId] || []; }
   function setPrep(sessionId, items) {
@@ -369,7 +381,7 @@
         state.members.forEach((m) => {
           const td = document.createElement("td");
           td.className = "assign-cell";
-          renderCellContent(td, getAssignment(s.id, m.id));
+          renderCellContent(td, getAssignment(s.id, m.id), s);
           td.addEventListener("click", () => openAssignModal(s, m));
           tr.appendChild(td);
         });
@@ -380,7 +392,7 @@
     wrap.appendChild(table);
   }
 
-  function renderCellContent(td, segments) {
+  function renderCellContent(td, segments, session) {
     td.innerHTML = "";
     if (!segments.length) {
       td.classList.add("empty");
@@ -396,10 +408,12 @@
       chip.className = "role-chip";
       if (role) chip.style.background = role.color;
       chip.textContent = role ? role.name : "(不明な役割)";
-      if (seg.start || seg.end) {
+      // セッション全体を担当する場合は時間帯を表示しない
+      if (!coversWholeSession(session, seg)) {
+        const r = segRange(session, seg);
         const t = document.createElement("span");
         t.className = "seg-time";
-        t.textContent = timeRange(seg.start, seg.end);
+        t.textContent = timeRange(r.start, r.end);
         chip.appendChild(t);
       }
       stack.appendChild(chip);
@@ -408,66 +422,105 @@
   }
 
   // ---------- 担当編集モーダル ----------
-  let modalCtx = null; // { session, member }
+  // デフォルトは「セッションの時間帯全体を1つの役割で担当」（時刻入力なし）。
+  // 例外的に「時間帯を分けて設定」モードに切り替えると、行ごとに開始/終了時刻を指定できる。
+  let modalCtx = null; // { session, member, split, segs }
+
+  const emptySeg = () => ({ roleId: "", start: "", end: "" });
 
   function openAssignModal(session, member) {
     if (state.roles.length === 0) {
       alert("先に「役割設定」で役割を登録してください。");
       return;
     }
-    modalCtx = { session, member };
+    const existing = getAssignment(session.id, member.id);
+    // 複数行、またはセッションの一部だけを担当している場合は「時間帯を分ける」モードで開く
+    const split = existing.length > 1 ||
+      (existing.length === 1 && !coversWholeSession(session, existing[0]));
+    const segs = split
+      ? existing.map((s) => ({ ...s, ...segRange(session, s) }))
+      : [{ roleId: existing[0] ? existing[0].roleId : "", start: "", end: "" }];
+    modalCtx = { session, member, split, segs };
+
     el("assignModalTitle").textContent = `${member.name || "(無名)"} の担当`;
     el("assignModalSub").textContent = `${session.title || "(無題)"} ／ Day${session.day} ${timeRange(session.start, session.end)}`;
-
-    const existing = getAssignment(session.id, member.id);
-    // 未設定セルを開いたときは、初期値としてセッションの開始/終了時刻を入れておく
-    const segs = existing.length
-      ? existing.map((s) => ({ ...s }))
-      : [{ roleId: "", start: session.start || "", end: session.end || "" }];
-    renderSegments(segs);
+    renderSegments();
     el("assignModal").hidden = false;
   }
 
-  function renderSegments(segs) {
+  function renderSegments() {
+    if (!modalCtx) return;
+    const { split, segs } = modalCtx;
     const list = el("segmentList");
     list.innerHTML = "";
-    segs.forEach((seg, i) => list.appendChild(segmentRow(seg, i, segs)));
-    // 単一セグメントなら「時間帯」は任意（空＝セッション全体）という案内
+    segs.forEach((seg, i) => list.appendChild(segmentRow(seg, i)));
+    el("assignModeHint").textContent = split
+      ? "時間帯ごとに役割と開始・終了時刻を設定してください。"
+      : "セッションの時間帯全体を、選択した役割で担当します。";
+    el("addSegment").textContent = split ? "＋ 役割を追加" : "＋ 時間帯を分けて役割を設定";
+    el("unsplitSegments").hidden = !split;
   }
 
-  function segmentRow(seg, i, segs) {
+  function segmentRow(seg, i) {
+    const { split, segs } = modalCtx;
     const row = document.createElement("div");
     row.className = "segment-row";
     const opts = state.roles.map((r) => `<option value="${r.id}">${escapeHtml(r.name || "(無名)")}</option>`).join("");
-    row.innerHTML = `
-      <select><option value="">役割を選択</option>${opts}</select>
-      <input type="time" class="seg-start" title="開始（空欄可）" />
+    row.innerHTML = `<select><option value="">役割を選択</option>${opts}</select>` + (split ? `
+      <input type="time" class="seg-start" title="開始" />
       <span class="seg-dash">〜</span>
-      <input type="time" class="seg-end" title="終了（空欄可）" />
-      <button class="icon-btn danger" data-act="del" title="この行を削除">✕</button>`;
+      <input type="time" class="seg-end" title="終了" />
+      <button class="icon-btn danger" data-act="del" title="この行を削除">✕</button>` : "");
     const sel = row.querySelector("select");
+    sel.value = seg.roleId || "";
+    sel.addEventListener("change", () => { seg.roleId = sel.value; });
+    if (!split) return row;
+
     const startI = row.querySelector(".seg-start");
     const endI = row.querySelector(".seg-end");
-    sel.value = seg.roleId || "";
     startI.value = seg.start || "";
     endI.value = seg.end || "";
-    sel.addEventListener("change", () => { seg.roleId = sel.value; });
     startI.addEventListener("change", () => { seg.start = startI.value; });
-    endI.addEventListener("change", () => { seg.end = endI.value; });
-    row.querySelector('[data-act="del"]').addEventListener("click", () => {
-      const idx = segs.indexOf(seg);
-      if (idx >= 0) segs.splice(idx, 1);
-      if (segs.length === 0) segs.push({ roleId: "", start: "", end: "" });
-      renderSegments(segs);
+    endI.addEventListener("change", () => {
+      seg.end = endI.value;
+      // 次の行の開始時刻が未入力なら、この行の終了時刻で補完する
+      const next = segs[i + 1];
+      if (next && !next.start && seg.end) {
+        next.start = seg.end;
+        renderSegments();
+      }
     });
-    // 現在の編集対象配列を保持
-    row._segs = segs;
+    row.querySelector('[data-act="del"]').addEventListener("click", () => {
+      segs.splice(i, 1);
+      if (segs.length === 0) segs.push(emptySeg());
+      renderSegments();
+    });
     return row;
   }
 
-  function currentSegs() {
-    const first = el("segmentList").firstElementChild;
-    return first ? first._segs : [];
+  // 「時間帯を分けて設定」モードへ切り替え / 行を追加
+  function addSegment() {
+    if (!modalCtx) return;
+    const { session, segs } = modalCtx;
+    if (!modalCtx.split) {
+      // 現在の役割を前半として残し、後半の行を追加する（区切り時刻はユーザーが入力）
+      modalCtx.split = true;
+      segs[0].start = session.start || "";
+      segs[0].end = "";
+      segs.push({ roleId: "", start: "", end: session.end || "" });
+    } else {
+      segs.push(emptySeg());
+    }
+    renderSegments();
+  }
+
+  // 「時間帯を分けない」に戻す（先頭の役割をセッション全体の担当にする）
+  function unsplitSegments() {
+    if (!modalCtx) return;
+    const first = modalCtx.segs.find((s) => s.roleId);
+    modalCtx.split = false;
+    modalCtx.segs = [{ roleId: first ? first.roleId : "", start: "", end: "" }];
+    renderSegments();
   }
 
   function closeAssignModal() {
@@ -477,13 +530,24 @@
 
   function saveAssign() {
     if (!modalCtx) return;
-    const segs = currentSegs().filter((s) => s.roleId); // 役割未選択の行は無視
-    const err = validateSegments(modalCtx.session, segs);
-    if (err) {
-      alert(err);
-      return; // モーダルは閉じず、修正を促す
+    const { session, member, split } = modalCtx;
+    let segs = modalCtx.segs.filter((s) => s.roleId); // 役割未選択の行は無視
+    if (!split) {
+      // セッション全体を担当（時刻は持たない）
+      segs = segs.slice(0, 1).map((s) => ({ roleId: s.roleId, start: "", end: "" }));
+    } else {
+      const err = validateSegments(session, segs);
+      if (err) {
+        alert(err);
+        return; // モーダルは閉じず、修正を促す
+      }
+      segs = segs.map((s) => ({ roleId: s.roleId, start: s.start, end: s.end }));
+      // 1行だけでセッション全体を覆っているなら、時間帯指定なし（デフォルト）として保存
+      if (segs.length === 1 && coversWholeSession(session, segs[0])) {
+        segs = [{ roleId: segs[0].roleId, start: "", end: "" }];
+      }
     }
-    setAssignment(modalCtx.session.id, modalCtx.member.id, segs);
+    setAssignment(session.id, member.id, segs);
     closeAssignModal();
     renderAll();
   }
@@ -708,7 +772,7 @@
         tr.appendChild(prepTd);
         state.members.forEach((m) => {
           const td = document.createElement("td");
-          renderCellContent(td, getAssignment(s.id, m.id));
+          renderCellContent(td, getAssignment(s.id, m.id), s);
           tr.appendChild(td);
         });
         const noteTd = document.createElement("td");
@@ -727,11 +791,13 @@
   // ============================================================
   // エクスポート / インポート
   // ============================================================
-  function segmentsToText(segments) {
+  function segmentsToText(segments, session) {
     return segments.map((seg) => {
       const role = getRole(seg.roleId);
       const name = role ? role.name : "(不明)";
-      return (seg.start || seg.end) ? `${name}(${timeRange(seg.start, seg.end)})` : name;
+      if (coversWholeSession(session, seg)) return name;
+      const r = segRange(session, seg);
+      return `${name}(${timeRange(r.start, r.end)})`;
     }).join(" / ");
   }
 
@@ -741,7 +807,7 @@
     [1, 2].forEach((day) => {
       sortedSessions().filter((s) => s.day === day).forEach((s) => {
         const row = [`Day${day}`, s.start || "", s.end || "", s.title || "", prepToText(getPrep(s.id))];
-        state.members.forEach((m) => row.push(segmentsToText(getAssignment(s.id, m.id))));
+        state.members.forEach((m) => row.push(segmentsToText(getAssignment(s.id, m.id), s)));
         row.push(prepToText(getNotes(s.id)));
         rows.push(row);
       });
@@ -872,7 +938,8 @@ ${roleXfs}
       const sess = sessionAt(t);
       if (!sess) return null;
       const seg = getAssignment(sess.id, member.id).find((g) => {
-        const a = toMin(g.start), b = toMin(g.end);
+        const r = segRange(sess, g); // 時刻未指定 = セッション全体
+        const a = toMin(r.start), b = toMin(r.end);
         return a !== null && b !== null && a <= t && t < b;
       });
       return seg ? seg.roleId : null;
@@ -1207,17 +1274,15 @@ ${roleXfs}
     });
 
     // 担当モーダル
-    el("addSegment").addEventListener("click", () => {
-      const segs = currentSegs();
-      segs.push({ roleId: "", start: "", end: "" });
-      renderSegments(segs);
-    });
+    el("addSegment").addEventListener("click", addSegment);
+    el("unsplitSegments").addEventListener("click", unsplitSegments);
     el("assignSave").addEventListener("click", saveAssign);
     el("assignCancel").addEventListener("click", closeAssignModal);
     el("assignClear").addEventListener("click", () => {
-      const s = modalCtx && modalCtx.session;
-      const segs = [{ roleId: "", start: (s && s.start) || "", end: (s && s.end) || "" }];
-      renderSegments(segs);
+      if (!modalCtx) return;
+      modalCtx.split = false;
+      modalCtx.segs = [emptySeg()];
+      renderSegments();
     });
     el("assignModal").addEventListener("click", (e) => {
       if (e.target === el("assignModal")) closeAssignModal();
