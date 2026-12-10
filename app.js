@@ -575,18 +575,21 @@
     startI.value = seg.start || "";
     endI.value = seg.end || "";
     startI.addEventListener("input", () => { seg.start = startI.value; });
-    // 終了時刻の入力中（例: "09:05" → "09:50"）も、次の行の開始時刻を追従させる。
-    // 再描画するとフォーカスが外れて入力が途切れるため、次の行の入力欄だけを書き換える。
-    endI.addEventListener("input", () => {
-      const prevEnd = seg.end;
-      seg.end = endI.value;
+    // 終了時刻は入力中（例: "09:05" → "09:50"）は値の保存のみ行い、
+    // 入力欄を離れた時点で次の行の開始時刻へ反映する（入力途中の値を反映しない）。
+    // 再描画するとフォーカスが外れるため、次の行の入力欄だけを書き換える。
+    let endAtFocus = seg.end;
+    endI.addEventListener("focus", () => { endAtFocus = seg.end; });
+    endI.addEventListener("input", () => { seg.end = endI.value; });
+    endI.addEventListener("blur", () => {
       const next = segs[i + 1];
       // 次の行の開始時刻が未入力、またはこの行の終了時刻と連動していた場合のみ補完する
-      if (next && (!next.start || next.start === prevEnd)) {
+      if (next && seg.end && (!next.start || next.start === endAtFocus)) {
         next.start = seg.end;
         const nextStartI = el("segmentList").children[i + 1]?.querySelector(".seg-start");
         if (nextStartI) nextStartI.value = seg.end;
       }
+      endAtFocus = seg.end;
     });
     row.querySelector('[data-act="del"]').addEventListener("click", () => {
       segs.splice(i, 1);
