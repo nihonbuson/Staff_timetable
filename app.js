@@ -435,6 +435,8 @@
   // ============================================================
   function renderAssign() {
     const wrap = el("assignTableWrap");
+    // 再描画（担当の保存など）でスクロール位置が先頭に戻らないよう保持する
+    const { scrollTop, scrollLeft } = wrap;
     wrap.innerHTML = "";
 
     if (state.members.length === 0 || state.sessions.length === 0) {
@@ -462,7 +464,8 @@
       const dr = document.createElement("tr");
       dr.className = "day-row";
       const dateLabel = day === 1 ? state.meta.day1Date : state.meta.day2Date;
-      dr.innerHTML = `<td colspan="${state.members.length + 1}">Day${day}${dateLabel ? `（${dateLabel}）` : ""}</td>`;
+      // 横スクロールしても「DayN」の文字が左端に残るよう、span を sticky にする
+      dr.innerHTML = `<td colspan="${state.members.length + 1}"><span class="day-label">Day${day}${dateLabel ? `（${dateLabel}）` : ""}</span></td>`;
       tbody.appendChild(dr);
 
       daySessions.forEach((s) => {
@@ -484,6 +487,9 @@
     });
     table.appendChild(tbody);
     wrap.appendChild(table);
+    fitAssignTableHeight();
+    wrap.scrollTop = scrollTop;
+    wrap.scrollLeft = scrollLeft;
   }
 
   function renderCellContent(td, segments, session) {
@@ -1339,7 +1345,17 @@ ${roleXfs}
   // ============================================================
   // 初期化 / イベント
   // ============================================================
+  // 担当設定の表を画面の残りの高さに収め、表の中だけでスクロールさせる。
+  // （ページ側がスクロールすると、表のヘッダー行が画面上部の固定ヘッダーに隠れるため）
+  function fitAssignTableHeight() {
+    const wrap = el("assignTableWrap");
+    if (!wrap || el("panel-assign").hidden) return;
+    const top = wrap.getBoundingClientRect().top + window.scrollY;
+    wrap.style.maxHeight = `max(320px, calc(100vh - ${Math.round(top)}px - 24px))`;
+  }
+
   function init() {
+    window.addEventListener("resize", fitAssignTableHeight);
     initTabs();
 
     // メンバー

@@ -183,6 +183,28 @@ table.grid .day-row td {
   background: #eef2f7; font-weight: 700; color: var(--text); text-align: left;
 }
 
+/* 担当設定: 表の中でスクロールし、メンバー名の行（ヘッダー）を上部に固定する */
+/* max-height は画面の残りの高さに合わせて JS（fitAssignTableHeight）で設定 */
+#assignTableWrap { overflow: auto; }
+#assignTableWrap table.grid { overflow: visible; }
+#assignTableWrap table.grid thead th {
+  position: sticky; top: 0; z-index: 2;
+  /* border-collapse 時は罫線がスクロールで流れるため、下線を影で描く */
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+/* セッション名の列を左端に固定（横スクロール時） */
+#assignTableWrap table.grid .time-col {
+  /* border-collapse の罫線分（0.5px）の隙間から後ろのセルが透けないよう -1px にする */
+  position: sticky; left: -1px; z-index: 1;
+  background: var(--surface);
+  box-shadow: inset -1px 0 0 var(--border);
+}
+#assignTableWrap table.grid thead th.time-col {
+  z-index: 3; background: #f8fafc;
+  box-shadow: inset -1px 0 0 var(--border), inset 0 -1px 0 var(--border);
+}
+#assignTableWrap table.grid .day-row .day-label { position: sticky; left: 10px; }
+
 .assign-cell { min-width: 110px; cursor: pointer; }
 .assign-cell:hover { outline: 2px solid var(--primary); outline-offset: -2px; }
 .assign-cell.empty { color: #cbd5e1; text-align: center; }
