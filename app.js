@@ -574,14 +574,18 @@
     const endI = row.querySelector(".seg-end");
     startI.value = seg.start || "";
     endI.value = seg.end || "";
-    startI.addEventListener("change", () => { seg.start = startI.value; });
-    endI.addEventListener("change", () => {
+    startI.addEventListener("input", () => { seg.start = startI.value; });
+    // 終了時刻の入力中（例: "09:05" → "09:50"）も、次の行の開始時刻を追従させる。
+    // 再描画するとフォーカスが外れて入力が途切れるため、次の行の入力欄だけを書き換える。
+    endI.addEventListener("input", () => {
+      const prevEnd = seg.end;
       seg.end = endI.value;
-      // 次の行の開始時刻が未入力なら、この行の終了時刻で補完する
       const next = segs[i + 1];
-      if (next && !next.start && seg.end) {
+      // 次の行の開始時刻が未入力、またはこの行の終了時刻と連動していた場合のみ補完する
+      if (next && (!next.start || next.start === prevEnd)) {
         next.start = seg.end;
-        renderSegments();
+        const nextStartI = el("segmentList").children[i + 1]?.querySelector(".seg-start");
+        if (nextStartI) nextStartI.value = seg.end;
       }
     });
     row.querySelector('[data-act="del"]').addEventListener("click", () => {
