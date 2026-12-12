@@ -33,7 +33,7 @@
       //   start/end が空 = セッションの時間帯全体を担当（デフォルト）
       //   時間帯を分ける場合のみ start/end を設定する
       assignments: {},
-      // prep[sessionId] = [ { name, time } ]  （準備物：名前＋単一時刻）
+      // prep[sessionId] = [ { name, offset } ]  （準備物：名前＋セッション開始からの分数。null = 未設定）
       prep: {},
       // notes[sessionId] = [ { name, time } ]  （備考：内容＋単一時刻）
       notes: {},
@@ -45,11 +45,27 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
       const p = JSON.parse(raw);
-      return Object.assign(defaultState(), p);
+      return migratePrep(Object.assign(defaultState(), p));
     } catch (e) {
       console.warn("保存データの読み込みに失敗。初期化します。", e);
       return defaultState();
     }
+  }
+
+  // 旧形式の準備物 { name, time } を { name, offset } に変換する。
+  // 開始前の時刻はマイナスの分数になる。換算できないものは time のまま残す。
+  function migratePrep(st) {
+    st.sessions.forEach((s) => {
+      const start = toMin(s.start);
+      (st.prep?.[s.id] || []).forEach((it) => {
+        if (it.offset !== undefined) return;
+        const t = toMin(it.time);
+        if (start === null || t === null) return;
+        it.offset = t - start;
+        delete it.time;
+      });
+    });
+    return st;
   }
 
   function save() {
@@ -102,6 +118,15 @@
   }
 
   function getPrep(sessionId) { return state.prep?.[sessionId] || []; }
+  // 準備物を、分数から換算した時刻つき（{ name, time }）で返す。表示・エクスポート用。
+  function getTimedPrep(session) {
+    return getPrep(session.id).map((it) => ({ name: it.name, time: prepTime(session, it) }));
+  }
+  function prepTime(session, it) {
+    const start = toMin(session.start);
+    if (it.offset == null) return it.time || "";
+    return start === null ? "" : minToTime(start + it.offset);
+  }
   function setPrep(sessionId, items) {
     if (items && items.length) state.prep[sessionId] = items;
     else delete state.prep[sessionId];
@@ -681,10 +706,10 @@
     td.appendChild(stack);
   }
 
-  // 準備物・備考は同じ構造（名前＋単一時刻のリスト）。kind で切り替える。
+  // 準備物は「名前＋開始からの分数」、備考は「名前＋時刻」のリスト。kind で切り替える。
   const ITEM_KIND = {
-    prep: { title: "準備物の設定", placeholder: "準備物名（例: マイク）", get: getPrep, set: setPrep },
-    notes: { title: "備考の設定", placeholder: "備考内容", get: getNotes, set: setNotes },
+    prep: { title: "準備物の設定", placeholder: "準備物名（例: マイク）", get: getPrep, timed: getTimedPrep, set: setPrep },
+    notes: { title: "備考の設定", placeholder: "備考内容", get: getNotes, timed: (s) => getNotes(s.id), set: setNotes },
   };
 
   function renderPrep() {
@@ -720,7 +745,7 @@
         ["prep", "notes"].forEach((kind) => {
           const td = document.createElement("td");
           td.className = "assign-cell";
-          prepCellContent(td, ITEM_KIND[kind].get(s.id));
+          prepCellContent(td, ITEM_KIND[kind].timed(s));
           td.addEventListener("click", () => openItemModal(s, kind));
           tr.appendChild(td);
         });
@@ -743,9 +768,15 @@
     const existing = meta.get(session.id);
     const items = existing.length
       ? existing.map((x) => ({ ...x }))
-      : [{ name: "", time: session.start || "" }];
+      : [emptyItem()];
     renderItemRows(items);
     el("prepModal").hidden = false;
+  }
+
+  // 新しい行の初期値（どちらもセッション開始時点）
+  function emptyItem() {
+    const { session, kind } = itemCtx;
+    return kind === "prep" ? { name: "", offset: 0 } : { name: "", time: session.start || "" };
   }
 
   function renderItemRows(items) {
@@ -755,24 +786,46 @@
   }
 
   function itemRow(it, items) {
-    const meta = ITEM_KIND[itemCtx ? itemCtx.kind : "prep"];
+    const { session, kind } = itemCtx;
+    const meta = ITEM_KIND[kind];
     const row = document.createElement("div");
     row.className = "segment-row";
     row.innerHTML = `
       <input type="text" class="prep-name" />
-      <input type="time" class="prep-time" title="時刻" />
+      ${kind === "prep"
+        ? `<label class="prep-offset-label"><input type="number" class="prep-offset" step="1" title="セッション開始からの分数（開始前はマイナス）" />分後<span class="prep-at"></span></label>`
+        : `<input type="time" class="prep-time" title="時刻" />`}
       <button class="icon-btn danger" data-act="del" title="この行を削除">✕</button>`;
     const name = row.querySelector(".prep-name");
-    const time = row.querySelector(".prep-time");
     name.placeholder = meta.placeholder;
     name.value = it.name || "";
-    time.value = it.time || "";
     name.addEventListener("input", () => { it.name = name.value; });
-    time.addEventListener("change", () => { it.time = time.value; });
+    if (kind === "prep") {
+      const offset = row.querySelector(".prep-offset");
+      const at = row.querySelector(".prep-at");
+      const showTime = () => {
+        const t = prepTime(session, it);
+        at.textContent = t ? `（${t}）` : "";
+      };
+      offset.value = it.offset ?? "";
+      showTime();
+      // 初期値の「0」に続けて打って「300」等にならないよう、フォーカス時に全選択する
+      // （クリックによるカーソル配置の後に選択するため、1フレーム遅らせる）
+      offset.addEventListener("focus", () => requestAnimationFrame(() => offset.select()));
+      offset.addEventListener("input", () => {
+        it.offset = offset.value === "" ? null : Math.round(Number(offset.value));
+        delete it.time;
+        showTime();
+      });
+    } else {
+      const time = row.querySelector(".prep-time");
+      time.value = it.time || "";
+      time.addEventListener("change", () => { it.time = time.value; });
+    }
     row.querySelector('[data-act="del"]').addEventListener("click", () => {
       const idx = items.indexOf(it);
       if (idx >= 0) items.splice(idx, 1);
-      if (items.length === 0) items.push({ name: "", time: (itemCtx && itemCtx.session.start) || "" });
+      if (items.length === 0) items.push(emptyItem());
       renderItemRows(items);
     });
     row._items = items;
@@ -793,7 +846,7 @@
     if (!itemCtx) return;
     const items = currentItems()
       .filter((x) => (x.name || "").trim())
-      .map((x) => ({ name: x.name.trim(), time: x.time || "" }));
+      .map((x) => ({ ...x, name: x.name.trim() }));
     ITEM_KIND[itemCtx.kind].set(itemCtx.session.id, items);
     closeItemModal();
     renderAll();
@@ -875,7 +928,7 @@
         tr.appendChild(timeTd);
         const prepTd = document.createElement("td");
         prepTd.className = "time-col";
-        prepCellContent(prepTd, getPrep(s.id));
+        prepCellContent(prepTd, getTimedPrep(s));
         tr.appendChild(prepTd);
         state.members.forEach((m) => {
           const td = document.createElement("td");
@@ -913,7 +966,7 @@
     rows.push(["日", "開始", "終了", "セッション", "準備物", ...state.members.map((m) => m.name || "(無名)"), "備考"]);
     [1, 2].forEach((day) => {
       sortedSessions().filter((s) => s.day === day).forEach((s) => {
-        const row = [`Day${day}`, s.start || "", s.end || "", s.title || "", prepToText(getPrep(s.id))];
+        const row = [`Day${day}`, s.start || "", s.end || "", s.title || "", prepToText(getTimedPrep(s))];
         state.members.forEach((m) => row.push(segmentsToText(getAssignment(s.id, m.id), s)));
         row.push(prepToText(getNotes(s.id)));
         rows.push(row);
@@ -939,7 +992,7 @@
       try {
         const p = JSON.parse(reader.result);
         if (!p.members || !p.sessions || !p.roles) throw new Error("形式が不正です");
-        state = Object.assign(defaultState(), p);
+        state = migratePrep(Object.assign(defaultState(), p));
         save();
         renderAll();
         alert("インポートが完了しました。");
@@ -1066,7 +1119,7 @@ ${roleXfs}
     const itemsByRow = (getter) => {
       const arr = slots.map(() => []);
       daySessions.forEach((s) => {
-        getter(s.id).forEach((it) => {
+        getter(s).forEach((it) => {
           const tm = toMin(it.time);
           if (tm === null || !it.name) return;
           const slot = Math.floor(tm / SLOT_MIN) * SLOT_MIN;
@@ -1078,8 +1131,8 @@ ${roleXfs}
       });
       return arr;
     };
-    const prepByRow = itemsByRow(getPrep);
-    const noteByRow = itemsByRow(getNotes);
+    const prepByRow = itemsByRow(ITEM_KIND.prep.timed);
+    const noteByRow = itemsByRow(ITEM_KIND.notes.timed);
 
     // 行数 = ヘッダ1 + slots
     const rowsXml = [];
@@ -1404,14 +1457,14 @@ ${roleXfs}
     el("addPrep").addEventListener("click", () => {
       if (!itemCtx) return;
       const items = currentItems();
-      items.push({ name: "", time: itemCtx.session.start || "" });
+      items.push(emptyItem());
       renderItemRows(items);
     });
     el("prepSave").addEventListener("click", saveItem);
     el("prepCancel").addEventListener("click", closeItemModal);
     el("prepClear").addEventListener("click", () => {
       if (!itemCtx) return;
-      renderItemRows([{ name: "", time: itemCtx.session.start || "" }]);
+      renderItemRows([emptyItem()]);
     });
     el("prepModal").addEventListener("click", (e) => {
       if (e.target === el("prepModal")) closeItemModal();
